@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 #define CTRAJ_VERSION_MAJOR 0
-#define CTRAJ_VERSION_MINOR 4
+#define CTRAJ_VERSION_MINOR 5
 #define CTRAJ_VERSION_PATCH 0
 
 typedef enum ctraj_result {
@@ -97,8 +97,11 @@ typedef struct ctraj_generator {
     double time;
     double duration;
     int planned;
+    int multi_phase;
+    double second_phase_start;
     ctraj_config_t config;
     ctraj_axis_profile_t axis[CTRAJ_MAX_DOF];
+    ctraj_axis_profile_t second_axis[CTRAJ_MAX_DOF];
     ctraj_input_t planned_input;
 } ctraj_generator_t;
 

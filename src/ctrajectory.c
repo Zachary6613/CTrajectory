@@ -283,6 +283,52 @@ static int velocity_polynomial_within_limits(const ctraj_axis_profile_t* profile
         && fabs(jerk_end) <= jerk_limit;
 }
 
+static double velocity_polynomial_at_s(const ctraj_axis_profile_t* profile,
+                                       double s) {
+    const double* c = profile->coefficient;
+    return c[0] + s * (c[1] + s * (c[2] + s * c[3]));
+}
+
+static int velocity_polynomial_within_velocity_limit(
+    const ctraj_axis_profile_t* profile,
+    double max_velocity) {
+    const double* c = profile->coefficient;
+    const double limit = max_velocity * (1.0 + 1e-10) + 1e-12;
+    const double quadratic = 3.0 * c[3];
+    const double linear = 2.0 * c[2];
+    const double constant = c[1];
+    double roots[2];
+    size_t root_count = 0;
+    size_t index;
+
+    if (fabs(velocity_polynomial_at_s(profile, 0.0)) > limit
+        || fabs(velocity_polynomial_at_s(profile, 1.0)) > limit) {
+        return 0;
+    }
+
+    if (fabs(quadratic) <= CTRAJ_EPSILON) {
+        if (fabs(linear) > CTRAJ_EPSILON) {
+            roots[root_count++] = -constant / linear;
+        }
+    } else {
+        const double discriminant = linear * linear
+                                  - 4.0 * quadratic * constant;
+        if (discriminant >= 0.0) {
+            const double square_root = sqrt(discriminant);
+            roots[root_count++] = (-linear - square_root) / (2.0 * quadratic);
+            roots[root_count++] = (-linear + square_root) / (2.0 * quadratic);
+        }
+    }
+
+    for (index = 0; index < root_count; ++index) {
+        if (roots[index] > 0.0 && roots[index] < 1.0
+            && fabs(velocity_polynomial_at_s(profile, roots[index])) > limit) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void fill_axis_boundary(ctraj_axis_profile_t* profile,
                                const ctraj_input_t* input,
                                size_t axis) {
@@ -410,6 +456,137 @@ static ctraj_result_t plan_polynomial(ctraj_generator_t* generator,
     }
     generator->duration = high;
     return CTRAJ_WORKING;
+}
+
+static int plan_stop_profile(const ctraj_generator_t* generator,
+                             const ctraj_input_t* input,
+                             size_t axis,
+                             ctraj_axis_profile_t* profile) {
+    double duration;
+    int iteration;
+
+    fill_axis_boundary(profile, input, axis);
+    profile->target_velocity = 0.0;
+    profile->target_acceleration = 0.0;
+
+    if (nearly_zero(profile->start_velocity)
+        && nearly_zero(profile->start_acceleration)) {
+        profile->type = CTRAJ_PROFILE_VELOCITY;
+        profile->target = profile->start;
+        profile->duration = 0.0;
+        return 1;
+    }
+
+    duration = generator->delta_time;
+    duration = fmax(duration,
+                    2.0 * fabs(profile->start_velocity)
+                    / input->max_acceleration[axis]);
+    duration = fmax(duration,
+                    2.0 * fabs(profile->start_acceleration)
+                    / input->max_jerk[axis]);
+
+    for (iteration = 0; iteration < 160; ++iteration) {
+        double stop_position;
+        double stop_velocity;
+        double stop_acceleration;
+        double stop_jerk;
+
+        build_velocity_polynomial(profile, duration);
+        if (velocity_polynomial_within_limits(profile,
+                                              input->max_acceleration[axis],
+                                              input->max_jerk[axis],
+                                              constraint_samples(generator))
+            && velocity_polynomial_within_velocity_limit(
+                profile, input->max_velocity[axis])) {
+            evaluate_velocity_polynomial(profile, duration,
+                                         &stop_position,
+                                         &stop_velocity,
+                                         &stop_acceleration,
+                                         &stop_jerk);
+            (void)stop_velocity;
+            (void)stop_acceleration;
+            (void)stop_jerk;
+            profile->target = stop_position;
+            return 1;
+        }
+
+        duration *= 1.1;
+        if (!isfinite(duration)
+            || duration > generator->config.maximum_duration) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static ctraj_result_t plan_stop_then_scurve(ctraj_generator_t* generator,
+                                            const ctraj_input_t* input) {
+    size_t axis;
+    double stop_phase_duration = 0.0;
+    double move_phase_duration = 0.0;
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_axis_profile_t* stop_profile = &generator->axis[axis];
+        memset(&generator->second_axis[axis], 0,
+               sizeof(generator->second_axis[axis]));
+
+        if (!input->enabled[axis]) {
+            fill_axis_boundary(stop_profile, input, axis);
+            stop_profile->type = CTRAJ_PROFILE_CONSTANT_ACCELERATION;
+            continue;
+        }
+        if (!nearly_zero(input->target_velocity[axis])
+            || !nearly_zero(input->target_acceleration[axis])) {
+            return CTRAJ_ERROR_TRAJECTORY_DURATION;
+        }
+        if (!plan_stop_profile(generator, input, axis, stop_profile)) {
+            return CTRAJ_ERROR_TRAJECTORY_DURATION;
+        }
+        stop_phase_duration = fmax(stop_phase_duration,
+                                   stop_profile->duration);
+    }
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_axis_profile_t* move_profile = &generator->second_axis[axis];
+        const ctraj_axis_profile_t* stop_profile = &generator->axis[axis];
+        if (!input->enabled[axis]) {
+            continue;
+        }
+
+        memset(move_profile, 0, sizeof(*move_profile));
+        move_profile->start = stop_profile->target;
+        move_profile->target = input->target_position[axis];
+        move_profile->direction = move_profile->target < move_profile->start
+            ? -1.0 : 1.0;
+        calculate_fastest_scurve(move_profile,
+                                 fabs(move_profile->target - move_profile->start),
+                                 input->max_velocity[axis],
+                                 input->max_acceleration[axis],
+                                 input->max_jerk[axis]);
+        move_phase_duration = fmax(move_phase_duration,
+                                   move_profile->duration);
+    }
+
+    if (input->minimum_duration > stop_phase_duration) {
+        move_phase_duration = fmax(move_phase_duration,
+                                   input->minimum_duration - stop_phase_duration);
+    }
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        if (input->enabled[axis]) {
+            synchronize_scurve(&generator->second_axis[axis],
+                               move_phase_duration);
+        }
+    }
+
+    generator->second_phase_start = stop_phase_duration;
+    generator->duration = stop_phase_duration + move_phase_duration;
+    generator->multi_phase = 1;
+    if (generator->duration > generator->config.maximum_duration) {
+        return CTRAJ_ERROR_TRAJECTORY_DURATION;
+    }
+    return generator->duration <= CTRAJ_EPSILON
+        ? CTRAJ_FINISHED : CTRAJ_WORKING;
 }
 
 static void sample_scurve(const ctraj_axis_profile_t* profile,
@@ -643,6 +820,8 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
     generator->duration = 0.0;
     generator->time = 0.0;
     generator->planned = 0;
+    generator->multi_phase = 0;
+    generator->second_phase_start = 0.0;
 
     for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
         ctraj_axis_profile_t* profile = &generator->axis[axis];
@@ -717,6 +896,9 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
         }
     } else {
         result = plan_polynomial(generator, input);
+        if (result == CTRAJ_ERROR_TRAJECTORY_DURATION) {
+            result = plan_stop_then_scurve(generator, input);
+        }
         if (result < 0) {
             return result;
         }
@@ -749,7 +931,16 @@ ctraj_result_t ctraj_sample(const ctraj_generator_t* generator,
     output->time = clamped_time;
     output->duration = generator->duration;
     for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
-        sample_axis(&generator->axis[axis], clamped_time,
+        const ctraj_axis_profile_t* profile = &generator->axis[axis];
+        double profile_time = clamped_time;
+
+        if (generator->multi_phase
+            && generator->planned_input.enabled[axis]
+            && clamped_time >= generator->second_phase_start) {
+            profile = &generator->second_axis[axis];
+            profile_time = clamped_time - generator->second_phase_start;
+        }
+        sample_axis(profile, profile_time,
                     &output->new_position[axis],
                     &output->new_velocity[axis],
                     &output->new_acceleration[axis],

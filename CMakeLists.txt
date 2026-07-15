@@ -1,16 +1,22 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(CTrajectory VERSION 0.4.0 LANGUAGES C)
+project(CTrajectory VERSION 0.5.0 LANGUAGES C)
 
 include(CMakePackageConfigHelpers)
 include(CTest)
 
 option(CTRAJECTORY_BUILD_DEMO "Build the CTrajectory demo" ON)
+set(CTRAJECTORY_MAX_DOF 16 CACHE STRING "Maximum number of degrees of freedom")
+
+if(CTRAJECTORY_MAX_DOF LESS 1)
+    message(FATAL_ERROR "CTRAJECTORY_MAX_DOF must be at least 1")
+endif()
 
 add_library(ctrajectory src/ctrajectory.c)
 add_library(CTrajectory::ctrajectory ALIAS ctrajectory)
 
 target_compile_features(ctrajectory PUBLIC c_std_99)
+target_compile_definitions(ctrajectory PUBLIC CTRAJ_MAX_DOF=${CTRAJECTORY_MAX_DOF})
 target_include_directories(ctrajectory
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

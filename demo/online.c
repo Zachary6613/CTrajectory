@@ -3,6 +3,12 @@
 
 #include "ctrajectory/ctrajectory.h"
 
+/* 大对象放在静态存储区，避免单片机任务栈溢出。 */
+static ctraj_generator_t generator;
+static ctraj_input_t input;
+static ctraj_output_t output;
+static ctraj_output_t last_safe_output;
+
 static void print_online_error(const ctraj_generator_t* generator,
                                const ctraj_input_t* input,
                                ctraj_result_t result) {
@@ -19,15 +25,14 @@ static void print_online_error(const ctraj_generator_t* generator,
 }
 
 int main(void) {
-    ctraj_generator_t generator;
-    ctraj_input_t input;
-    ctraj_output_t output;
-    ctraj_output_t last_safe_output;
+    ctraj_config_t config;
     ctraj_result_t result = CTRAJ_WORKING;
     int has_safe_output = 0;
     unsigned long cycle = 0;
 
-    if (ctraj_init(&generator, 1, 0.001) < 0) {
+    ctraj_config_init(&config);
+    config.mode = CTRAJ_MODE_EMBEDDED;
+    if (ctraj_init_with_config(&generator, 1, 0.001, &config) < 0) {
         return EXIT_FAILURE;
     }
     ctraj_input_init(&input, 1);

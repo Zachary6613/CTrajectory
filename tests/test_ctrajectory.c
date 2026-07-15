@@ -325,13 +325,61 @@ static int test_velocity_control(void) {
     return 1;
 }
 
+static int test_large_online_reversal_fallback(void) {
+    ctraj_generator_t generator;
+    ctraj_input_t input;
+    ctraj_output_t output;
+    ctraj_result_t result = CTRAJ_WORKING;
+    unsigned long cycle = 0;
+
+    CHECK(ctraj_init(&generator, 1, 0.001) == CTRAJ_FINISHED,
+          "大数值在线反向规划器初始化失败");
+    ctraj_input_init(&input, 1);
+    input.target_position[0] = 327670.0;
+    input.max_velocity[0] = 32767.0;
+    input.max_acceleration[0] = 32767.0;
+    input.max_jerk[0] = 32767.0;
+
+    while (result == CTRAJ_WORKING) {
+        if (cycle == 300) {
+            input.target_position[0] = -327670.0;
+        }
+
+        result = ctraj_update_online(&generator, &input, &output);
+        CHECK(result >= 0, "大数值在线反向仍然规划失败");
+        CHECK(fabs(output.new_velocity[0]) <= input.max_velocity[0] + 1e-6,
+              "多阶段回退速度越限");
+        CHECK(fabs(output.new_acceleration[0]) <= input.max_acceleration[0] + 1e-6,
+              "多阶段回退加速度越限");
+        CHECK(fabs(output.new_jerk[0]) <= input.max_jerk[0] + 1e-6,
+              "多阶段回退 jerk 越限");
+
+        if (cycle == 300) {
+            CHECK(output.new_calculation == 1, "反向目标没有触发重新规划");
+            CHECK(generator.multi_phase == 1, "没有启用停车后运动回退");
+        }
+
+        ctraj_pass_output_to_input(&output, &input);
+        CHECK(++cycle < 50000UL, "大数值在线反向轨迹未结束");
+    }
+
+    CHECK(fabs(output.new_position[0] + 327670.0) < 1e-8,
+          "大数值在线反向终点位置错误");
+    CHECK(fabs(output.new_velocity[0]) < 1e-10,
+          "大数值在线反向终点速度不为零");
+    CHECK(fabs(output.new_acceleration[0]) < 1e-10,
+          "大数值在线反向终点加速度不为零");
+    return 1;
+}
+
 int main(void) {
     if (!test_rest_to_rest_scurve()
         || !test_arbitrary_boundary_state()
         || !test_online_replanning()
         || !test_disabled_axis()
         || !test_embedded_mode()
-        || !test_velocity_control()) {
+        || !test_velocity_control()
+        || !test_large_online_reversal_fallback()) {
         return EXIT_FAILURE;
     }
     puts("All CTrajectory tests passed.");
