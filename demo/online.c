@@ -1,0 +1,83 @@
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "ctrajectory/ctrajectory.h"
+
+static void print_online_error(const ctraj_generator_t* generator,
+                               const ctraj_input_t* input,
+                               ctraj_result_t result) {
+    if (result == CTRAJ_ERROR_INVALID_INPUT) {
+        char message[128];
+        (void)ctraj_validate_input(generator, input, message, sizeof(message));
+        fprintf(stderr, "在线输入无效: %s\n", message);
+    } else if (result == CTRAJ_ERROR_TRAJECTORY_DURATION) {
+        fprintf(stderr,
+                "在线重新规划失败：当前状态可能不可行，或 maximum_duration 太小\n");
+    } else {
+        fprintf(stderr, "在线规划失败: %s\n", ctraj_result_string(result));
+    }
+}
+
+int main(void) {
+    ctraj_generator_t generator;
+    ctraj_input_t input;
+    ctraj_output_t output;
+    ctraj_output_t last_safe_output;
+    ctraj_result_t result = CTRAJ_WORKING;
+    int has_safe_output = 0;
+    unsigned long cycle = 0;
+
+    if (ctraj_init(&generator, 1, 0.001) < 0) {
+        return EXIT_FAILURE;
+    }
+    ctraj_input_init(&input, 1);
+    input.target_position[0] = 1.0;
+    input.max_velocity[0] = 0.8;
+    input.max_acceleration[0] = 1.5;
+    input.max_jerk[0] = 5.0;
+
+    /*
+     * 注意：速度已经到达 max_velocity 时，如果加速度仍指向速度增大的方向，
+     * 受 jerk 限制后速度必然会先越限，这种当前状态可能无法规划。
+     */
+
+    puts("time,position,velocity,acceleration,new_calculation");
+    while (result == CTRAJ_WORKING) {
+        /* 运动到 0.3 s 时，把目标从 1.0 在线修改为 -0.4。 */
+        if (cycle == 300) {
+            input.target_position[0] = -0.4;
+        }
+
+        result = ctraj_update_online(&generator, &input, &output);
+        if (result < 0) {
+            print_online_error(&generator, &input, result);
+            /*
+             * 失败时 output 不保证包含本周期的新指令，禁止继续直接使用它。
+             * 真实控制器应保持 last_safe_output，或切换到独立的安全减速/急停逻辑。
+             */
+            if (has_safe_output) {
+                fprintf(stderr,
+                        "保持上一条安全指令: position=%.6f, velocity=%.6f\n",
+                        last_safe_output.new_position[0],
+                        last_safe_output.new_velocity[0]);
+            }
+            return EXIT_FAILURE;
+        }
+        last_safe_output = output;
+        has_safe_output = 1;
+        if (cycle % 100 == 0 || output.new_calculation
+            || result == CTRAJ_FINISHED) {
+            printf("%.6f,%.6f,%.6f,%.6f,%d\n",
+                   output.time,
+                   output.new_position[0],
+                   output.new_velocity[0],
+                   output.new_acceleration[0],
+                   output.new_calculation);
+        }
+
+        /* 和 Ruckig 的 pass_to_input 用法相同：回填下一周期当前状态。 */
+        ctraj_pass_output_to_input(&output, &input);
+        ++cycle;
+    }
+    return EXIT_SUCCESS;
+}
