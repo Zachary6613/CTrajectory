@@ -289,3 +289,7 @@ demo/velocity.c                    在线速度目标示例
 tests/test_ctrajectory.c           自动测试
 cmake/                             CMake 安装包配置
 ```
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。
