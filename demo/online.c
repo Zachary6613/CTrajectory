@@ -32,14 +32,14 @@ int main(void) {
 
     ctraj_config_init(&config);
     config.mode = CTRAJ_MODE_EMBEDDED;
-    if (ctraj_init_with_config(&generator, 1, 0.001, &config) < 0) {
+    if (ctraj_init_with_config(&generator, 1, CTRAJ_REAL(0.001), &config) < 0) {
         return EXIT_FAILURE;
     }
     ctraj_input_init(&input, 1);
-    input.target_position[0] = 1.0;
-    input.max_velocity[0] = 0.8;
-    input.max_acceleration[0] = 1.5;
-    input.max_jerk[0] = 5.0;
+    input.target_position[0] = CTRAJ_REAL(1.0);
+    input.max_velocity[0] = CTRAJ_REAL(0.8);
+    input.max_acceleration[0] = CTRAJ_REAL(1.5);
+    input.max_jerk[0] = CTRAJ_REAL(5.0);
 
     /*
      * 注意：速度已经到达 max_velocity 时，如果加速度仍指向速度增大的方向，
@@ -50,7 +50,7 @@ int main(void) {
     while (result == CTRAJ_WORKING) {
         /* 运动到 0.3 s 时，把目标从 1.0 在线修改为 -0.4。 */
         if (cycle == 300) {
-            input.target_position[0] = -0.4;
+            input.target_position[0] = -CTRAJ_REAL(0.4);
         }
 
         result = ctraj_update_online(&generator, &input, &output);

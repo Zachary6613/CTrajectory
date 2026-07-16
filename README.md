@@ -1,8 +1,8 @@
 # CTrajectory
 
-CTrajectory 是一个面向机器人、电机控制和单片机的纯 C99 多轴轨迹规划库。它在速度、加速度和 jerk 限制下生成平滑轨迹，提供位置控制、速度控制、在线重新规划和固定周期采样接口。
+CTrajectory 是一个面向机器人、电机控制和单片机的纯 C99 多轴轨迹规划库。它在速度、加速度和 jerk 限制下生成平滑轨迹，提供位置控制、速度控制、在线重新规划和固定周期采样接口。轨迹数值可以在编译时选择 `float` 或 `double`。
 
-当前版本：`0.5.0`。
+当前版本：`0.6.0`。
 
 ## 主要能力
 
@@ -18,6 +18,7 @@ CTrajectory 是一个面向机器人、电机控制和单片机的纯 C99 多轴
 - 最短持续时间 `minimum_duration`
 - `enabled[]` 按轴启用或禁用；禁用轴保持恒加速度运动
 - 桌面和单片机两种计算模式
+- 编译期选择单精度 `float` 或双精度 `double`
 - 不使用动态内存，不依赖操作系统
 - CMake 安装及 `find_package()` 支持
 
@@ -30,6 +31,31 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+## 选择 float 或 double
+
+默认使用 `float`，适合没有硬件双精度浮点单元的单片机：
+
+```bash
+cmake -S . -B build -DCTRAJECTORY_REAL_TYPE=FLOAT
+```
+
+需要更高数值精度时使用 `double`：
+
+```bash
+cmake -S . -B build-double -DCTRAJECTORY_REAL_TYPE=DOUBLE
+```
+
+公共 API 和结构体字段统一使用 `ctraj_real_t`。应用程序中的轨迹变量建议也使用该类型；需要明确转换数值常量时可以使用 `CTRAJ_REAL()`：
+
+```c
+ctraj_real_t cycle_time = CTRAJ_REAL(0.001);
+input.target_position[0] = CTRAJ_REAL(327670.0);
+```
+
+精度是编译期 ABI 配置，不能通过运行时的 `ctraj_config_t` 切换。库和应用程序必须使用相同的 `CTRAJ_REAL_IS_FLOAT` 定义，否则结构体布局不一致。通过 CMake 的 `CTrajectory::ctrajectory` 目标链接时，该定义会自动传递给应用；不使用 CMake 时，float 模式使用 `-DCTRAJ_REAL_IS_FLOAT=1`，double 模式使用 `-DCTRAJ_REAL_IS_FLOAT=0`。
+
+`float` 通常约有 7 位有效数字，速度更快且占用更少内存；`double` 通常约有 15～16 位有效数字，但在部分 MCU 上会使用软件运算，重新规划时间可能明显增加。切换精度后必须重新编译库和应用程序。
 
 项目包含三个示例：
 
@@ -194,6 +220,7 @@ config.maximum_duration = 60.0;
 ```bash
 cmake -S . -B build-mcu \
     -DCTRAJECTORY_MAX_DOF=1 \
+    -DCTRAJECTORY_REAL_TYPE=FLOAT \
     -DCTRAJECTORY_BUILD_DEMO=OFF \
     -DBUILD_TESTING=OFF \
     -DCMAKE_BUILD_TYPE=Release

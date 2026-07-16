@@ -20,7 +20,7 @@ static void print_planning_error(const ctraj_generator_t* generator,
 
 int main(void) {
     const size_t dofs = 3;
-    const double cycle_time = 0.001;
+    const ctraj_real_t cycle_time = CTRAJ_REAL(0.001);
     ctraj_generator_t generator;
     ctraj_input_t input;
     ctraj_output_t output;
@@ -34,14 +34,14 @@ int main(void) {
     }
 
     ctraj_input_init(&input, dofs);
-    input.target_position[0] = 1.0;
-    input.target_position[1] = -0.6;
-    input.target_position[2] = 0.25;
+    input.target_position[0] = CTRAJ_REAL(1.0);
+    input.target_position[1] = -CTRAJ_REAL(0.6);
+    input.target_position[2] = CTRAJ_REAL(0.25);
 
     for (axis = 0; axis < dofs; ++axis) {
-        input.max_velocity[axis] = 0.8;
-        input.max_acceleration[axis] = 1.5;
-        input.max_jerk[axis] = 5.0;
+        input.max_velocity[axis] = CTRAJ_REAL(0.8);
+        input.max_acceleration[axis] = CTRAJ_REAL(1.5);
+        input.max_jerk[axis] = CTRAJ_REAL(5.0);
     }
 
     /*
