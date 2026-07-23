@@ -387,6 +387,251 @@ static int test_large_online_reversal_fallback(void) {
     return 1;
 }
 
+static int test_linear_velocity_profile(void) {
+    ctraj_generator_t generator;
+    ctraj_input_t input;
+    ctraj_output_t output;
+    ctraj_result_t result;
+    unsigned long guard = 0;
+    size_t axis;
+
+    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+          "线性速度规划器初始化失败");
+    ctraj_input_init(&input, 2);
+    input.control_interface = CTRAJ_CONTROL_VELOCITY;
+    input.velocity_profile = CTRAJ_VELOCITY_PROFILE_LINEAR;
+    input.current_position[0] = CTRAJ_REAL(0.0);
+    input.current_position[1] = CTRAJ_REAL(2.0);
+    input.current_velocity[0] = CTRAJ_REAL(0.0);
+    input.current_velocity[1] = CTRAJ_REAL(0.5);
+    input.target_velocity[0] = CTRAJ_REAL(1.0);
+    input.target_velocity[1] = -CTRAJ_REAL(0.5);
+    input.max_acceleration[0] = CTRAJ_REAL(2.0);
+    input.max_acceleration[1] = CTRAJ_REAL(1.0);
+    input.max_jerk[0] = CTRAJ_REAL(0.0);
+    input.max_jerk[1] = CTRAJ_REAL(0.0);
+
+    CHECK(ctraj_plan(&generator, &input) == CTRAJ_WORKING,
+          "线性速度轨迹规划失败");
+    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_REAL(1.0))
+              < CTRAJ_REAL(1e-6),
+          "线性速度多轴同步时间错误");
+    CHECK(ctraj_sample(&generator, CTRAJ_REAL(0.25), &output)
+              == CTRAJ_WORKING,
+          "线性速度轨迹采样失败");
+    CHECK(fabs(output.new_position[0] - CTRAJ_REAL(0.03125))
+              < CTRAJ_REAL(1e-6),
+          "线性速度轨迹积分位置错误");
+    CHECK(fabs(output.new_velocity[0] - CTRAJ_REAL(0.25))
+              < CTRAJ_REAL(1e-6),
+          "线性速度轨迹速度错误");
+    CHECK(fabs(output.new_acceleration[0] - CTRAJ_REAL(1.0))
+              < CTRAJ_REAL(1e-6),
+          "线性速度轨迹同步加速度错误");
+
+    do {
+        result = ctraj_update(&generator, &output);
+        CHECK(result >= 0, "线性速度轨迹更新失败");
+        for (axis = 0; axis < 2; ++axis) {
+            CHECK(within_numeric_limit(output.new_acceleration[axis],
+                                       input.max_acceleration[axis]),
+                  "线性速度轨迹加速度越限");
+            CHECK(output.new_jerk[axis] == CTRAJ_REAL(0.0),
+                  "线性速度轨迹 jerk 输出应为零");
+        }
+        CHECK(++guard < 100000UL, "线性速度轨迹未正常结束");
+    } while (result == CTRAJ_WORKING);
+
+    CHECK(fabs(output.new_velocity[0] - input.target_velocity[0])
+              < CTRAJ_REAL(1e-9),
+          "线性速度轨迹第一轴终点速度错误");
+    CHECK(fabs(output.new_velocity[1] - input.target_velocity[1])
+              < CTRAJ_REAL(1e-9),
+          "线性速度轨迹第二轴终点速度错误");
+    CHECK(fabs(output.new_position[0] - CTRAJ_REAL(0.5))
+              < CTRAJ_REAL(1e-6),
+          "线性速度轨迹第一轴终点位置错误");
+    CHECK(fabs(output.new_position[1] - CTRAJ_REAL(2.0))
+              < CTRAJ_REAL(1e-6),
+          "线性速度轨迹第二轴终点位置错误");
+
+    ctraj_pass_output_to_input(&output, &input);
+    input.velocity_profile = CTRAJ_VELOCITY_PROFILE_POLYNOMIAL;
+    input.target_velocity[0] = CTRAJ_REAL(0.5);
+    input.target_velocity[1] = CTRAJ_REAL(0.0);
+    input.max_jerk[0] = CTRAJ_REAL(4.0);
+    input.max_jerk[1] = CTRAJ_REAL(4.0);
+    CHECK(ctraj_update_online(&generator, &input, &output) == CTRAJ_WORKING,
+          "在线切换速度曲线类型失败");
+    CHECK(output.new_calculation == 1,
+          "切换速度曲线类型没有触发重新规划");
+
+    input.velocity_profile = (ctraj_velocity_profile_t)99;
+    CHECK(ctraj_validate_input(&generator, &input, NULL, 0)
+              == CTRAJ_ERROR_INVALID_INPUT,
+          "没有拒绝无效的速度曲线类型");
+    return 1;
+}
+
+static int test_trapezoidal_position_profile(void) {
+    ctraj_generator_t generator;
+    ctraj_input_t input;
+    ctraj_output_t output;
+    ctraj_result_t result;
+    ctraj_real_t previous_position[2] = {CTRAJ_REAL(0.0), CTRAJ_REAL(0.0)};
+    unsigned long guard = 0;
+    size_t axis;
+
+    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+          "梯形位置规划器初始化失败");
+    ctraj_input_init(&input, 2);
+    input.position_profile = CTRAJ_POSITION_PROFILE_TRAPEZOIDAL;
+    input.target_position[0] = CTRAJ_REAL(6.0);
+    input.target_position[1] = -CTRAJ_REAL(1.0);
+    for (axis = 0; axis < 2; ++axis) {
+        input.max_velocity[axis] = CTRAJ_REAL(2.0);
+        input.max_acceleration[axis] = CTRAJ_REAL(1.0);
+        input.max_jerk[axis] = CTRAJ_REAL(4.0);
+    }
+
+    CHECK(ctraj_plan(&generator, &input) == CTRAJ_WORKING,
+          "梯形位置轨迹规划失败");
+    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_REAL(5.0))
+              < CTRAJ_REAL(1e-5),
+          "完整梯形轨迹持续时间错误");
+    CHECK(ctraj_sample(&generator, CTRAJ_REAL(1.0), &output)
+              == CTRAJ_WORKING,
+          "梯形位置轨迹采样失败");
+    CHECK(fabs(output.new_position[0] - CTRAJ_REAL(0.5))
+              < CTRAJ_REAL(1e-5),
+          "梯形位置轨迹加速段位置错误");
+    CHECK(fabs(output.new_velocity[0] - CTRAJ_REAL(1.0))
+              < CTRAJ_REAL(1e-5),
+          "梯形位置轨迹加速段速度错误");
+    CHECK(fabs(output.new_acceleration[0] - CTRAJ_REAL(1.0))
+              < CTRAJ_REAL(1e-5),
+          "梯形位置轨迹加速段加速度错误");
+
+    do {
+        result = ctraj_update(&generator, &output);
+        CHECK(result >= 0, "梯形位置轨迹更新失败");
+        for (axis = 0; axis < 2; ++axis) {
+            CHECK(within_numeric_limit(output.new_velocity[axis],
+                                       input.max_velocity[axis]),
+                  "梯形位置轨迹速度越限");
+            CHECK(within_numeric_limit(output.new_acceleration[axis],
+                                       input.max_acceleration[axis]),
+                  "梯形位置轨迹加速度越限");
+            CHECK(output.new_jerk[axis] == CTRAJ_REAL(0.0),
+                  "梯形位置轨迹 jerk 输出应为零");
+        }
+        CHECK(output.new_position[0] + CTRAJ_REAL(1e-6)
+                  >= previous_position[0],
+              "梯形位置轨迹正向位置不单调");
+        CHECK(output.new_position[1] - CTRAJ_REAL(1e-6)
+                  <= previous_position[1],
+              "梯形位置轨迹反向位置不单调");
+        previous_position[0] = output.new_position[0];
+        previous_position[1] = output.new_position[1];
+        CHECK(++guard < 100000UL, "梯形位置轨迹未正常结束");
+    } while (result == CTRAJ_WORKING);
+
+    CHECK(fabs(output.new_position[0] - input.target_position[0])
+              < CTRAJ_REAL(1e-9),
+          "梯形位置轨迹第一轴终点错误");
+    CHECK(fabs(output.new_position[1] - input.target_position[1])
+              < CTRAJ_REAL(1e-9),
+          "同步三角形轨迹第二轴终点错误");
+
+    ctraj_pass_output_to_input(&output, &input);
+    input.target_position[0] = CTRAJ_REAL(7.0);
+    input.target_position[1] = -CTRAJ_REAL(1.0);
+    input.position_profile = CTRAJ_POSITION_PROFILE_S_CURVE;
+    CHECK(ctraj_update_online(&generator, &input, &output) == CTRAJ_WORKING,
+          "在线切换位置曲线类型失败");
+    CHECK(output.new_calculation == 1,
+          "切换位置曲线类型没有触发重新规划");
+
+    input.position_profile = (ctraj_position_profile_t)99;
+    CHECK(ctraj_validate_input(&generator, &input, NULL, 0)
+              == CTRAJ_ERROR_INVALID_INPUT,
+          "没有拒绝无效的位置曲线类型");
+    return 1;
+}
+
+static int test_online_trapezoidal_replanning(void) {
+    ctraj_config_t config;
+    ctraj_generator_t generator;
+    ctraj_input_t input;
+    ctraj_output_t output;
+    ctraj_result_t result = CTRAJ_WORKING;
+    ctraj_real_t position_before_replan = CTRAJ_REAL(0.0);
+    ctraj_real_t velocity_before_replan = CTRAJ_REAL(0.0);
+    unsigned long cycle = 0;
+
+    ctraj_config_init(&config);
+    config.mode = CTRAJ_MODE_EMBEDDED;
+    config.constraint_samples = 8U;
+    config.duration_search_iterations = 8U;
+    CHECK(ctraj_init_with_config(&generator, 1, CTRAJ_REAL(0.001),
+                                 &config) == CTRAJ_FINISHED,
+          "在线梯形规划器初始化失败");
+    ctraj_input_init(&input, 1);
+    input.position_profile = CTRAJ_POSITION_PROFILE_TRAPEZOIDAL;
+    input.target_position[0] = CTRAJ_REAL(3.0);
+    input.max_velocity[0] = CTRAJ_REAL(1.0);
+    input.max_acceleration[0] = CTRAJ_REAL(2.0);
+    input.max_jerk[0] = CTRAJ_REAL(5.0);
+
+    while (result == CTRAJ_WORKING) {
+        if (cycle == 150UL) {
+            position_before_replan = input.current_position[0];
+            velocity_before_replan = input.current_velocity[0];
+            input.target_position[0] = -CTRAJ_REAL(0.5);
+        }
+
+        result = ctraj_update_online(&generator, &input, &output);
+        CHECK(result >= 0, "在线梯形位置重新规划失败");
+        CHECK(within_numeric_limit(output.new_velocity[0],
+                                   input.max_velocity[0]),
+              "在线梯形位置轨迹速度越限");
+        CHECK(within_numeric_limit(output.new_acceleration[0],
+                                   input.max_acceleration[0]),
+              "在线梯形位置轨迹加速度越限");
+        CHECK(output.new_jerk[0] == CTRAJ_REAL(0.0),
+              "在线梯形位置轨迹 jerk 输出应为零");
+
+        if (cycle == 0UL || cycle == 150UL) {
+            CHECK(output.new_calculation == 1,
+                  "在线梯形目标变化没有触发重新规划");
+        }
+        if (cycle == 150UL) {
+            CHECK(generator.multi_phase == 1,
+                  "在线梯形改目标没有使用停车后梯形轨迹");
+            CHECK(generator.second_phase_start > CTRAJ_REAL(0.0),
+                  "在线梯形停车阶段持续时间无效");
+            CHECK(fabs(output.new_position[0] - position_before_replan)
+                      < CTRAJ_REAL(0.002),
+                  "在线梯形改目标导致位置跳变");
+            CHECK(fabs(output.new_velocity[0] - velocity_before_replan)
+                      < CTRAJ_REAL(0.01),
+                  "在线梯形改目标导致速度跳变");
+        }
+
+        ctraj_pass_output_to_input(&output, &input);
+        CHECK(++cycle < 100000UL, "在线梯形位置轨迹未正常结束");
+    }
+
+    CHECK(fabs(output.new_position[0] - input.target_position[0])
+              < CTRAJ_REAL(1e-9),
+          "在线梯形位置轨迹终点错误");
+    CHECK(fabs(output.new_velocity[0]) < CTRAJ_REAL(1e-9),
+          "在线梯形位置轨迹终点速度不为零");
+    CHECK(fabs(output.new_acceleration[0]) < CTRAJ_REAL(1e-9),
+          "在线梯形位置轨迹终点加速度不为零");
+    return 1;
+}
+
 int main(void) {
     if (!test_rest_to_rest_scurve()
         || !test_arbitrary_boundary_state()
@@ -394,7 +639,10 @@ int main(void) {
         || !test_disabled_axis()
         || !test_embedded_mode()
         || !test_velocity_control()
-        || !test_large_online_reversal_fallback()) {
+        || !test_large_online_reversal_fallback()
+        || !test_linear_velocity_profile()
+        || !test_trapezoidal_position_profile()
+        || !test_online_trapezoidal_replanning()) {
         return EXIT_FAILURE;
     }
     puts("All CTrajectory tests passed.");

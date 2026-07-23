@@ -28,7 +28,7 @@ typedef double ctraj_real_t;
 #define CTRAJ_REAL(value) ((ctraj_real_t)(value))
 
 #define CTRAJ_VERSION_MAJOR 0
-#define CTRAJ_VERSION_MINOR 6
+#define CTRAJ_VERSION_MINOR 7
 #define CTRAJ_VERSION_PATCH 0
 
 typedef enum ctraj_result {
@@ -50,6 +50,16 @@ typedef enum ctraj_control_interface {
     CTRAJ_CONTROL_VELOCITY = 1
 } ctraj_control_interface_t;
 
+typedef enum ctraj_position_profile {
+    CTRAJ_POSITION_PROFILE_S_CURVE = 0,
+    CTRAJ_POSITION_PROFILE_TRAPEZOIDAL = 1
+} ctraj_position_profile_t;
+
+typedef enum ctraj_velocity_profile {
+    CTRAJ_VELOCITY_PROFILE_POLYNOMIAL = 0,
+    CTRAJ_VELOCITY_PROFILE_LINEAR = 1
+} ctraj_velocity_profile_t;
+
 /*
  * constraint_samples 和 duration_search_iterations 设为 0 时，按照 mode
  * 自动选择。桌面模式默认 1024/60，单片机模式默认 128/24。
@@ -65,6 +75,10 @@ typedef struct ctraj_input {
     size_t degrees_of_freedom;
     /* 位置模式为默认值；速度模式忽略 target_position 和 max_velocity。 */
     ctraj_control_interface_t control_interface;
+    /* 用于位置控制；默认使用限 jerk 的 S 曲线。 */
+    ctraj_position_profile_t position_profile;
+    /* 仅用于速度控制；默认使用限制 jerk 的三次速度多项式。 */
+    ctraj_velocity_profile_t velocity_profile;
     ctraj_real_t current_position[CTRAJ_MAX_DOF];
     ctraj_real_t current_velocity[CTRAJ_MAX_DOF];
     ctraj_real_t current_acceleration[CTRAJ_MAX_DOF];
@@ -100,6 +114,7 @@ typedef struct ctraj_axis_profile {
     ctraj_real_t target_acceleration;
     ctraj_real_t direction;
     ctraj_real_t jerk;
+    ctraj_real_t acceleration;
     ctraj_real_t jerk_time;
     ctraj_real_t acceleration_time;
     ctraj_real_t cruise_time;

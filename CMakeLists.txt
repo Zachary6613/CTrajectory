@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(CTrajectory VERSION 0.6.0 LANGUAGES C)
+project(CTrajectory VERSION 0.7.0 LANGUAGES C)
 
 include(CMakePackageConfigHelpers)
 include(CTest)
@@ -55,6 +55,12 @@ if(CTRAJECTORY_BUILD_DEMO)
 
     add_executable(ctrajectory_velocity_demo demo/velocity.c)
     target_link_libraries(ctrajectory_velocity_demo PRIVATE ctrajectory)
+
+    add_executable(ctrajectory_trapezoidal_demo demo/trapezoidal.c)
+    target_link_libraries(ctrajectory_trapezoidal_demo PRIVATE ctrajectory)
+
+    add_executable(ctrajectory_velocity_linear_demo demo/velocity_linear.c)
+    target_link_libraries(ctrajectory_velocity_linear_demo PRIVATE ctrajectory)
 endif()
 
 if(BUILD_TESTING)

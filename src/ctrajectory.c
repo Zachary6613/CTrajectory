@@ -32,6 +32,8 @@
 #define CTRAJ_PROFILE_POLYNOMIAL 2
 #define CTRAJ_PROFILE_CONSTANT_ACCELERATION 3
 #define CTRAJ_PROFILE_VELOCITY 4
+#define CTRAJ_PROFILE_TRAPEZOIDAL 5
+#define CTRAJ_PROFILE_LINEAR_VELOCITY 6
 
 static void set_error(char* message, size_t capacity, const char* text) {
     size_t index = 0;
@@ -147,6 +149,48 @@ static void synchronize_scurve(ctraj_axis_profile_t* profile, ctraj_real_t durat
     profile->acceleration_time *= scale;
     profile->cruise_time *= scale;
     profile->jerk /= scale * scale * scale;
+    profile->duration = duration;
+}
+
+static void calculate_fastest_trapezoidal(ctraj_axis_profile_t* profile,
+                                           ctraj_real_t distance,
+                                           ctraj_real_t max_velocity,
+                                           ctraj_real_t max_acceleration) {
+    const ctraj_real_t acceleration_time = max_velocity / max_acceleration;
+    const ctraj_real_t acceleration_distance =
+        max_acceleration * acceleration_time * acceleration_time;
+
+    profile->type = CTRAJ_PROFILE_TRAPEZOIDAL;
+    profile->acceleration = max_acceleration;
+    if (distance <= CTRAJ_EPSILON) {
+        profile->duration = CTRAJ_REAL(0.0);
+        return;
+    }
+
+    if (distance >= acceleration_distance - CTRAJ_EPSILON) {
+        profile->acceleration_time = acceleration_time;
+        profile->cruise_time = ctraj_max(
+            CTRAJ_REAL(0.0),
+            (distance - acceleration_distance) / max_velocity);
+    } else {
+        profile->acceleration_time = ctraj_sqrt(distance / max_acceleration);
+        profile->cruise_time = CTRAJ_REAL(0.0);
+    }
+    profile->duration = CTRAJ_REAL(2.0) * profile->acceleration_time
+                      + profile->cruise_time;
+}
+
+static void synchronize_trapezoidal(ctraj_axis_profile_t* profile,
+                                    ctraj_real_t duration) {
+    ctraj_real_t scale;
+    if (profile->duration <= CTRAJ_EPSILON || duration <= profile->duration) {
+        return;
+    }
+
+    scale = duration / profile->duration;
+    profile->acceleration_time *= scale;
+    profile->cruise_time *= scale;
+    profile->acceleration /= scale * scale;
     profile->duration = duration;
 }
 
@@ -481,6 +525,48 @@ static ctraj_result_t plan_polynomial(ctraj_generator_t* generator,
     return CTRAJ_WORKING;
 }
 
+static ctraj_result_t plan_linear_velocity(ctraj_generator_t* generator,
+                                           const ctraj_input_t* input) {
+    size_t axis;
+    ctraj_real_t duration = input->minimum_duration;
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_real_t axis_duration;
+        if (!input->enabled[axis]) {
+            continue;
+        }
+        axis_duration = ctraj_abs(input->target_velocity[axis]
+                                  - input->current_velocity[axis])
+                      / input->max_acceleration[axis];
+        duration = ctraj_max(duration, axis_duration);
+    }
+    if (duration > generator->config.maximum_duration) {
+        return CTRAJ_ERROR_TRAJECTORY_DURATION;
+    }
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_axis_profile_t* profile = &generator->axis[axis];
+        if (!input->enabled[axis]) {
+            continue;
+        }
+        profile->type = CTRAJ_PROFILE_LINEAR_VELOCITY;
+        profile->duration = duration;
+        if (duration <= CTRAJ_EPSILON) {
+            profile->acceleration = CTRAJ_REAL(0.0);
+            profile->target = profile->start;
+        } else {
+            profile->acceleration = (profile->target_velocity
+                                     - profile->start_velocity) / duration;
+            profile->target = profile->start
+                            + CTRAJ_REAL(0.5)
+                              * (profile->start_velocity
+                                 + profile->target_velocity) * duration;
+        }
+    }
+    generator->duration = duration;
+    return duration <= CTRAJ_EPSILON ? CTRAJ_FINISHED : CTRAJ_WORKING;
+}
+
 static int plan_stop_profile(const ctraj_generator_t* generator,
                              const ctraj_input_t* input,
                              size_t axis,
@@ -612,6 +698,91 @@ static ctraj_result_t plan_stop_then_scurve(ctraj_generator_t* generator,
         ? CTRAJ_FINISHED : CTRAJ_WORKING;
 }
 
+static ctraj_result_t plan_stop_then_trapezoidal(
+    ctraj_generator_t* generator,
+    const ctraj_input_t* input) {
+    size_t axis;
+    ctraj_real_t stop_phase_duration = CTRAJ_REAL(0.0);
+    ctraj_real_t move_phase_duration = CTRAJ_REAL(0.0);
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_axis_profile_t* stop_profile = &generator->axis[axis];
+        memset(&generator->second_axis[axis], 0,
+               sizeof(generator->second_axis[axis]));
+        if (!input->enabled[axis]) {
+            fill_axis_boundary(stop_profile, input, axis);
+            stop_profile->type = CTRAJ_PROFILE_CONSTANT_ACCELERATION;
+            continue;
+        }
+        if (!nearly_zero(input->target_velocity[axis])
+            || !nearly_zero(input->target_acceleration[axis])) {
+            return CTRAJ_ERROR_TRAJECTORY_DURATION;
+        }
+        fill_axis_boundary(stop_profile, input, axis);
+        stop_phase_duration = ctraj_max(
+            stop_phase_duration,
+            ctraj_abs(stop_profile->start_velocity)
+                / input->max_acceleration[axis]);
+    }
+
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        ctraj_axis_profile_t* stop_profile = &generator->axis[axis];
+        ctraj_axis_profile_t* move_profile = &generator->second_axis[axis];
+        if (!input->enabled[axis]) {
+            continue;
+        }
+
+        stop_profile->type = CTRAJ_PROFILE_LINEAR_VELOCITY;
+        stop_profile->target_velocity = CTRAJ_REAL(0.0);
+        stop_profile->target_acceleration = CTRAJ_REAL(0.0);
+        stop_profile->duration = stop_phase_duration;
+        if (stop_phase_duration <= CTRAJ_EPSILON) {
+            stop_profile->acceleration = CTRAJ_REAL(0.0);
+            stop_profile->target = stop_profile->start;
+        } else {
+            stop_profile->acceleration =
+                -stop_profile->start_velocity / stop_phase_duration;
+            stop_profile->target = stop_profile->start
+                                 + CTRAJ_REAL(0.5)
+                                   * stop_profile->start_velocity
+                                   * stop_phase_duration;
+        }
+
+        move_profile->start = stop_profile->target;
+        move_profile->target = input->target_position[axis];
+        move_profile->direction = move_profile->target < move_profile->start
+            ? -CTRAJ_REAL(1.0) : CTRAJ_REAL(1.0);
+        calculate_fastest_trapezoidal(
+            move_profile,
+            ctraj_abs(move_profile->target - move_profile->start),
+            input->max_velocity[axis],
+            input->max_acceleration[axis]);
+        move_phase_duration = ctraj_max(move_phase_duration,
+                                        move_profile->duration);
+    }
+
+    if (input->minimum_duration > stop_phase_duration) {
+        move_phase_duration = ctraj_max(
+            move_phase_duration,
+            input->minimum_duration - stop_phase_duration);
+    }
+    for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
+        if (input->enabled[axis]) {
+            synchronize_trapezoidal(&generator->second_axis[axis],
+                                    move_phase_duration);
+        }
+    }
+
+    generator->second_phase_start = stop_phase_duration;
+    generator->duration = stop_phase_duration + move_phase_duration;
+    generator->multi_phase = 1;
+    if (generator->duration > generator->config.maximum_duration) {
+        return CTRAJ_ERROR_TRAJECTORY_DURATION;
+    }
+    return generator->duration <= CTRAJ_EPSILON
+        ? CTRAJ_FINISHED : CTRAJ_WORKING;
+}
+
 static void sample_scurve(const ctraj_axis_profile_t* profile,
                           ctraj_real_t time,
                           ctraj_real_t* position,
@@ -650,6 +821,70 @@ static void sample_scurve(const ctraj_axis_profile_t* profile,
             *current_jerk = segment_jerk;
             break;
         }
+    }
+}
+
+static void sample_trapezoidal(const ctraj_axis_profile_t* profile,
+                               ctraj_real_t time,
+                               ctraj_real_t* position,
+                               ctraj_real_t* velocity,
+                               ctraj_real_t* acceleration,
+                               ctraj_real_t* jerk) {
+    const ctraj_real_t ta = profile->acceleration_time;
+    const ctraj_real_t tc = profile->cruise_time;
+    const ctraj_real_t signed_acceleration =
+        profile->direction * profile->acceleration;
+    const ctraj_real_t peak_velocity = signed_acceleration * ta;
+    const ctraj_real_t acceleration_distance =
+        CTRAJ_REAL(0.5) * signed_acceleration * ta * ta;
+
+    *jerk = CTRAJ_REAL(0.0);
+    if (profile->duration <= CTRAJ_EPSILON
+        || time >= profile->duration - CTRAJ_EPSILON) {
+        *position = profile->target;
+        *velocity = CTRAJ_REAL(0.0);
+        *acceleration = CTRAJ_REAL(0.0);
+    } else if (time < ta) {
+        *position = profile->start
+                  + CTRAJ_REAL(0.5) * signed_acceleration * time * time;
+        *velocity = signed_acceleration * time;
+        *acceleration = signed_acceleration;
+    } else if (time < ta + tc) {
+        const ctraj_real_t cruise_time = time - ta;
+        *position = profile->start + acceleration_distance
+                  + peak_velocity * cruise_time;
+        *velocity = peak_velocity;
+        *acceleration = CTRAJ_REAL(0.0);
+    } else {
+        const ctraj_real_t deceleration_time = time - ta - tc;
+        *position = profile->start + acceleration_distance
+                  + peak_velocity * tc
+                  + peak_velocity * deceleration_time
+                  - CTRAJ_REAL(0.5) * signed_acceleration
+                    * deceleration_time * deceleration_time;
+        *velocity = peak_velocity
+                  - signed_acceleration * deceleration_time;
+        *acceleration = -signed_acceleration;
+    }
+}
+
+static void sample_linear_velocity(const ctraj_axis_profile_t* profile,
+                                   ctraj_real_t time,
+                                   ctraj_real_t* position,
+                                   ctraj_real_t* velocity,
+                                   ctraj_real_t* acceleration,
+                                   ctraj_real_t* jerk) {
+    *jerk = CTRAJ_REAL(0.0);
+    if (profile->duration <= CTRAJ_EPSILON
+        || time >= profile->duration - CTRAJ_EPSILON) {
+        *position = profile->target;
+        *velocity = profile->target_velocity;
+        *acceleration = profile->target_acceleration;
+    } else {
+        *position = profile->start + profile->start_velocity * time
+                  + CTRAJ_REAL(0.5) * profile->acceleration * time * time;
+        *velocity = profile->start_velocity + profile->acceleration * time;
+        *acceleration = profile->acceleration;
     }
 }
 
@@ -692,6 +927,12 @@ static void sample_axis(const ctraj_axis_profile_t* profile,
                 *jerk = CTRAJ_REAL(0.0);
             }
         }
+    } else if (profile->type == CTRAJ_PROFILE_TRAPEZOIDAL) {
+        sample_trapezoidal(profile, time,
+                           position, velocity, acceleration, jerk);
+    } else if (profile->type == CTRAJ_PROFILE_LINEAR_VELOCITY) {
+        sample_linear_velocity(profile, time,
+                               position, velocity, acceleration, jerk);
     } else {
         sample_scurve(profile, time, position, velocity, acceleration, jerk);
     }
@@ -780,6 +1021,16 @@ ctraj_result_t ctraj_validate_input(const ctraj_generator_t* generator,
         set_error(error_message, error_message_capacity, "control_interface 无效");
         return CTRAJ_ERROR_INVALID_INPUT;
     }
+    if (input->position_profile != CTRAJ_POSITION_PROFILE_S_CURVE
+        && input->position_profile != CTRAJ_POSITION_PROFILE_TRAPEZOIDAL) {
+        set_error(error_message, error_message_capacity, "position_profile 无效");
+        return CTRAJ_ERROR_INVALID_INPUT;
+    }
+    if (input->velocity_profile != CTRAJ_VELOCITY_PROFILE_POLYNOMIAL
+        && input->velocity_profile != CTRAJ_VELOCITY_PROFILE_LINEAR) {
+        set_error(error_message, error_message_capacity, "velocity_profile 无效");
+        return CTRAJ_ERROR_INVALID_INPUT;
+    }
     if (!isfinite(input->minimum_duration) || input->minimum_duration < CTRAJ_REAL(0.0)) {
         set_error(error_message, error_message_capacity, "minimum_duration 不能为负数");
         return CTRAJ_ERROR_INVALID_INPUT;
@@ -808,7 +1059,10 @@ ctraj_result_t ctraj_validate_input(const ctraj_generator_t* generator,
         if ((input->control_interface == CTRAJ_CONTROL_POSITION
              && (!isfinite(input->max_velocity[axis]) || input->max_velocity[axis] <= CTRAJ_REAL(0.0)))
             || !isfinite(input->max_acceleration[axis]) || input->max_acceleration[axis] <= CTRAJ_REAL(0.0)
-            || !isfinite(input->max_jerk[axis]) || input->max_jerk[axis] <= CTRAJ_REAL(0.0)) {
+            || ((input->control_interface == CTRAJ_CONTROL_POSITION
+                 || input->velocity_profile == CTRAJ_VELOCITY_PROFILE_POLYNOMIAL)
+                && (!isfinite(input->max_jerk[axis])
+                    || input->max_jerk[axis] <= CTRAJ_REAL(0.0)))) {
             set_error(error_message, error_message_capacity,
                       "已启用轴所需的运动限制必须为正数");
             return CTRAJ_ERROR_INVALID_INPUT;
@@ -832,6 +1086,7 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
                           const ctraj_input_t* input) {
     size_t axis;
     int all_enabled_axes_at_rest = 1;
+    int all_enabled_targets_at_rest = 1;
     int has_state_change = 0;
     ctraj_result_t result;
 
@@ -866,6 +1121,10 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
                 || !nearly_zero(profile->target_acceleration)) {
                 all_enabled_axes_at_rest = 0;
             }
+            if (!nearly_zero(profile->target_velocity)
+                || !nearly_zero(profile->target_acceleration)) {
+                all_enabled_targets_at_rest = 0;
+            }
             if (values_differ(profile->start, profile->target, CTRAJ_EPSILON)
                 || values_differ(profile->start_velocity, profile->target_velocity, CTRAJ_EPSILON)
                 || values_differ(profile->start_acceleration, profile->target_acceleration, CTRAJ_EPSILON)) {
@@ -879,8 +1138,17 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
             generator->duration = CTRAJ_REAL(0.0);
             for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
                 if (input->enabled[axis]) {
-                    generator->axis[axis].type = CTRAJ_PROFILE_VELOCITY;
+                    generator->axis[axis].type = input->velocity_profile
+                        == CTRAJ_VELOCITY_PROFILE_LINEAR
+                        ? CTRAJ_PROFILE_LINEAR_VELOCITY
+                        : CTRAJ_PROFILE_VELOCITY;
                 }
+            }
+        } else if (input->velocity_profile
+                   == CTRAJ_VELOCITY_PROFILE_LINEAR) {
+            result = plan_linear_velocity(generator, input);
+            if (result < 0) {
+                return result;
             }
         } else {
             result = plan_polynomial(generator, input);
@@ -903,20 +1171,44 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
             if (!input->enabled[axis]) {
                 continue;
             }
-            calculate_fastest_scurve(profile,
-                                     ctraj_abs(profile->target - profile->start),
-                                     input->max_velocity[axis],
-                                     input->max_acceleration[axis],
-                                     input->max_jerk[axis]);
+            if (input->position_profile
+                == CTRAJ_POSITION_PROFILE_TRAPEZOIDAL) {
+                calculate_fastest_trapezoidal(
+                    profile,
+                    ctraj_abs(profile->target - profile->start),
+                    input->max_velocity[axis],
+                    input->max_acceleration[axis]);
+            } else {
+                calculate_fastest_scurve(
+                    profile,
+                    ctraj_abs(profile->target - profile->start),
+                    input->max_velocity[axis],
+                    input->max_acceleration[axis],
+                    input->max_jerk[axis]);
+            }
             generator->duration = ctraj_max(generator->duration, profile->duration);
         }
         for (axis = 0; axis < generator->degrees_of_freedom; ++axis) {
             if (input->enabled[axis]) {
-                synchronize_scurve(&generator->axis[axis], generator->duration);
+                if (input->position_profile
+                    == CTRAJ_POSITION_PROFILE_TRAPEZOIDAL) {
+                    synchronize_trapezoidal(&generator->axis[axis],
+                                            generator->duration);
+                } else {
+                    synchronize_scurve(&generator->axis[axis],
+                                       generator->duration);
+                }
             }
         }
         if (generator->duration > generator->config.maximum_duration) {
             return CTRAJ_ERROR_TRAJECTORY_DURATION;
+        }
+    } else if (input->position_profile
+                   == CTRAJ_POSITION_PROFILE_TRAPEZOIDAL
+               && all_enabled_targets_at_rest) {
+        result = plan_stop_then_trapezoidal(generator, input);
+        if (result < 0) {
+            return result;
         }
     } else {
         result = plan_polynomial(generator, input);
@@ -995,6 +1287,8 @@ static int input_requires_replan(const ctraj_generator_t* generator,
     if (!generator->planned
         || input->degrees_of_freedom != previous->degrees_of_freedom
         || input->control_interface != previous->control_interface
+        || (input->control_interface == CTRAJ_CONTROL_VELOCITY
+            && input->velocity_profile != previous->velocity_profile)
         || values_differ(input->minimum_duration, previous->minimum_duration,
                          CTRAJ_EPSILON)) {
         return 1;
@@ -1007,13 +1301,16 @@ static int input_requires_replan(const ctraj_generator_t* generator,
             || values_differ(input->target_velocity[axis], previous->target_velocity[axis], CTRAJ_EPSILON)
             || values_differ(input->target_acceleration[axis], previous->target_acceleration[axis], CTRAJ_EPSILON)
             || values_differ(input->max_acceleration[axis], previous->max_acceleration[axis], CTRAJ_EPSILON)
-            || values_differ(input->max_jerk[axis], previous->max_jerk[axis], CTRAJ_EPSILON)
+            || ((input->control_interface == CTRAJ_CONTROL_POSITION
+                 || input->velocity_profile == CTRAJ_VELOCITY_PROFILE_POLYNOMIAL)
+                && values_differ(input->max_jerk[axis], previous->max_jerk[axis], CTRAJ_EPSILON))
             || values_differ(input->current_velocity[axis], expected.new_velocity[axis], CTRAJ_STATE_TOLERANCE)
             || values_differ(input->current_acceleration[axis], expected.new_acceleration[axis], CTRAJ_STATE_TOLERANCE)) {
             return 1;
         }
         if (input->control_interface == CTRAJ_CONTROL_POSITION
-            && (values_differ(input->target_position[axis], previous->target_position[axis], CTRAJ_EPSILON)
+            && (input->position_profile != previous->position_profile
+                || values_differ(input->target_position[axis], previous->target_position[axis], CTRAJ_EPSILON)
                 || values_differ(input->max_velocity[axis], previous->max_velocity[axis], CTRAJ_EPSILON)
                 || values_differ(input->current_position[axis], expected.new_position[axis], CTRAJ_STATE_TOLERANCE))) {
             return 1;
