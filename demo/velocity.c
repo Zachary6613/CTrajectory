@@ -10,7 +10,7 @@ int main(void) {
     ctraj_result_t result = CTRAJ_WORKING;
     unsigned long cycle = 0;
 
-    if (ctraj_init(&generator, 1, CTRAJ_REAL(0.001)) < 0) {
+    if (ctraj_init(&generator, 1, CTRAJ_TIME_MS(1)) < 0) {
         return EXIT_FAILURE;
     }
     ctraj_input_init(&input, 1);
@@ -18,10 +18,10 @@ int main(void) {
     input.current_position[0] = CTRAJ_REAL(0.0);
     input.current_velocity[0] = CTRAJ_REAL(0.0);
     input.current_acceleration[0] = CTRAJ_REAL(0.0);
-    input.target_velocity[0] = CTRAJ_REAL(0.6);
+    input.target_velocity[0] = CTRAJ_REAL(600);
     input.target_acceleration[0] = CTRAJ_REAL(0.0);
-    input.max_acceleration[0] = CTRAJ_REAL(1.2);
-    input.max_jerk[0] = CTRAJ_REAL(4.0);
+    input.max_acceleration[0] = CTRAJ_REAL(1200);
+    input.max_jerk[0] = CTRAJ_REAL(4000);
 
     /*
      * 速度模式忽略 target_position 和 max_velocity。new_position 是对规划速度
@@ -31,7 +31,7 @@ int main(void) {
     while (result == CTRAJ_WORKING) {
         /* 运行中可以平滑修改速度目标。 */
         if (cycle == 500) {
-            input.target_velocity[0] = -CTRAJ_REAL(0.3);
+            input.target_velocity[0] = -CTRAJ_REAL(300);
         }
 
         result = ctraj_update_online(&generator, &input, &output);

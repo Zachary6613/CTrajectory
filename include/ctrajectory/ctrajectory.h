@@ -2,38 +2,112 @@
 #define CTRAJECTORY_CTRAJECTORY_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* -------------------------------------------------------------------------
+ * 用户配置
+ *
+ * 使用 CMake 时无需修改这里。直接把源码加入 MCU 工程时，通常只需修改：
+ *   CTRAJ_REAL_TYPE
+ *   CTRAJ_MAX_DOF
+ * ------------------------------------------------------------------------- */
+
+#define CTRAJ_REAL_TYPE_FLOAT  1
+#define CTRAJ_REAL_TYPE_DOUBLE 2
+#define CTRAJ_REAL_TYPE_INT32  3
+
 #ifndef CTRAJ_MAX_DOF
 #define CTRAJ_MAX_DOF 16
 #endif
 
-/*
- * 数值精度由构建系统统一选择。直接使用编译器时，可通过
- * -DCTRAJ_REAL_IS_FLOAT=0 选择 double；默认使用 float。
- */
-#ifndef CTRAJ_REAL_IS_FLOAT
-#define CTRAJ_REAL_IS_FLOAT 1
+/* 直接加入源码的工程只需修改下面这一项；CMake 会从命令行覆盖它。 */
+#ifndef CTRAJ_REAL_TYPE
+#define CTRAJ_REAL_TYPE CTRAJ_REAL_TYPE_INT32
 #endif
 
-#if CTRAJ_REAL_IS_FLOAT
-typedef float ctraj_real_t;
-#else
-typedef double ctraj_real_t;
+/* -------------------------------------------------------------------------
+ * 配置校验和只读派生宏：以下内容不需要手动修改。
+ * ------------------------------------------------------------------------- */
+
+#if CTRAJ_REAL_TYPE != CTRAJ_REAL_TYPE_FLOAT \
+    && CTRAJ_REAL_TYPE != CTRAJ_REAL_TYPE_DOUBLE \
+    && CTRAJ_REAL_TYPE != CTRAJ_REAL_TYPE_INT32
+#error "CTRAJ_REAL_TYPE must be FLOAT, DOUBLE or INT32"
 #endif
 
+#if CTRAJ_MAX_DOF < 1
+#error "CTRAJ_MAX_DOF must be at least 1"
+#endif
+
+#ifdef CTRAJ_REAL_IS_FLOAT
+#undef CTRAJ_REAL_IS_FLOAT
+#endif
+#ifdef CTRAJ_REAL_IS_FIXED
+#undef CTRAJ_REAL_IS_FIXED
+#endif
+#define CTRAJ_REAL_IS_FLOAT \
+    (CTRAJ_REAL_TYPE == CTRAJ_REAL_TYPE_FLOAT)
+#define CTRAJ_REAL_IS_FIXED \
+    (CTRAJ_REAL_TYPE == CTRAJ_REAL_TYPE_INT32)
+
+/* -------------------------------------------------------------------------
+ * 公共数值和时间类型
+ * ------------------------------------------------------------------------- */
+
+#if CTRAJ_REAL_TYPE == CTRAJ_REAL_TYPE_INT32
+/* INT32：运动量为普通整数；时间为 0.1 ms tick。 */
+typedef int32_t ctraj_real_t;
+typedef uint32_t ctraj_time_t;
+typedef int64_t ctraj_coefficient_t;
+#define CTRAJ_TICKS_PER_SECOND UINT32_C(10000)
 #define CTRAJ_REAL(value) ((ctraj_real_t)(value))
+#define CTRAJ_FROM_INT(value) ((ctraj_real_t)(value))
+#define CTRAJ_TO_INT(value) ((int32_t)(value))
+#define CTRAJ_TO_DOUBLE(value) ((double)(value))
+#define CTRAJ_TIME_TICKS(value) ((ctraj_time_t)(value))
+#define CTRAJ_TIME_MS(value) ((ctraj_time_t)(value) * UINT32_C(10))
+#define CTRAJ_TIME_SECONDS(value) ((ctraj_time_t)(value) * UINT32_C(10000))
+#define CTRAJ_TIME_TO_SECONDS(value) ((double)(value) / 10000.0)
+#elif CTRAJ_REAL_TYPE == CTRAJ_REAL_TYPE_FLOAT
+/* FLOAT：运动量允许小数；时间单位为秒。 */
+typedef float ctraj_real_t;
+typedef float ctraj_time_t;
+typedef float ctraj_coefficient_t;
+#define CTRAJ_REAL(value) ((ctraj_real_t)(value))
+#define CTRAJ_FROM_INT(value) ((ctraj_real_t)(value))
+#define CTRAJ_TO_INT(value) ((int32_t)(value))
+#define CTRAJ_TO_DOUBLE(value) ((double)(value))
+#define CTRAJ_TIME_TICKS(value) ((ctraj_time_t)(value) / CTRAJ_REAL(10000.0))
+#define CTRAJ_TIME_MS(value) ((ctraj_time_t)(value) / CTRAJ_REAL(1000.0))
+#define CTRAJ_TIME_SECONDS(value) ((ctraj_time_t)(value))
+#define CTRAJ_TIME_TO_SECONDS(value) ((double)(value))
+#else
+/* DOUBLE：运动量允许小数；时间单位为秒。 */
+typedef double ctraj_real_t;
+typedef double ctraj_time_t;
+typedef double ctraj_coefficient_t;
+#define CTRAJ_REAL(value) ((ctraj_real_t)(value))
+#define CTRAJ_FROM_INT(value) ((ctraj_real_t)(value))
+#define CTRAJ_TO_INT(value) ((int32_t)(value))
+#define CTRAJ_TO_DOUBLE(value) ((double)(value))
+#define CTRAJ_TIME_TICKS(value) ((ctraj_time_t)(value) / CTRAJ_REAL(10000.0))
+#define CTRAJ_TIME_MS(value) ((ctraj_time_t)(value) / CTRAJ_REAL(1000.0))
+#define CTRAJ_TIME_SECONDS(value) ((ctraj_time_t)(value))
+#define CTRAJ_TIME_TO_SECONDS(value) ((double)(value))
+#endif
 
 #define CTRAJ_VERSION_MAJOR 0
-#define CTRAJ_VERSION_MINOR 7
+#define CTRAJ_VERSION_MINOR 9
 #define CTRAJ_VERSION_PATCH 0
 
 typedef enum ctraj_result {
     CTRAJ_ERROR_INVALID_INPUT = -100,
     CTRAJ_ERROR_TRAJECTORY_DURATION = -101,
+    CTRAJ_ERROR_UNSUPPORTED = -102,
     CTRAJ_ERROR_NOT_PLANNED = -2,
     CTRAJ_ERROR = -1,
     CTRAJ_WORKING = 0,
@@ -68,7 +142,8 @@ typedef struct ctraj_config {
     ctraj_calculation_mode_t mode;
     unsigned int constraint_samples;
     unsigned int duration_search_iterations;
-    ctraj_real_t maximum_duration;
+    /* INT32 为 tick；FLOAT/DOUBLE 为秒。 */
+    ctraj_time_t maximum_duration;
 } ctraj_config_t;
 
 typedef struct ctraj_input {
@@ -89,7 +164,8 @@ typedef struct ctraj_input {
     ctraj_real_t max_acceleration[CTRAJ_MAX_DOF];
     ctraj_real_t max_jerk[CTRAJ_MAX_DOF];
     int enabled[CTRAJ_MAX_DOF];
-    ctraj_real_t minimum_duration;
+    /* INT32 为 tick；FLOAT/DOUBLE 为秒。 */
+    ctraj_time_t minimum_duration;
 } ctraj_input_t;
 
 typedef struct ctraj_output {
@@ -98,8 +174,8 @@ typedef struct ctraj_output {
     ctraj_real_t new_velocity[CTRAJ_MAX_DOF];
     ctraj_real_t new_acceleration[CTRAJ_MAX_DOF];
     ctraj_real_t new_jerk[CTRAJ_MAX_DOF];
-    ctraj_real_t time;
-    ctraj_real_t duration;
+    ctraj_time_t time;
+    ctraj_time_t duration;
     int new_calculation;
 } ctraj_output_t;
 
@@ -115,22 +191,22 @@ typedef struct ctraj_axis_profile {
     ctraj_real_t direction;
     ctraj_real_t jerk;
     ctraj_real_t acceleration;
-    ctraj_real_t jerk_time;
-    ctraj_real_t acceleration_time;
-    ctraj_real_t cruise_time;
-    ctraj_real_t duration;
-    ctraj_real_t coefficient[6];
+    ctraj_time_t jerk_time;
+    ctraj_time_t acceleration_time;
+    ctraj_time_t cruise_time;
+    ctraj_time_t duration;
+    ctraj_coefficient_t coefficient[6];
 } ctraj_axis_profile_t;
 
 typedef struct ctraj_generator {
     size_t degrees_of_freedom;
-    ctraj_real_t delta_time;
-    ctraj_real_t time;
-    ctraj_real_t duration;
+    ctraj_time_t delta_time;
+    ctraj_time_t time;
+    ctraj_time_t duration;
     unsigned long update_count;
     int planned;
     int multi_phase;
-    ctraj_real_t second_phase_start;
+    ctraj_time_t second_phase_start;
     ctraj_config_t config;
     ctraj_axis_profile_t axis[CTRAJ_MAX_DOF];
     ctraj_axis_profile_t second_axis[CTRAJ_MAX_DOF];
@@ -143,11 +219,11 @@ void ctraj_config_init(ctraj_config_t* config);
 
 ctraj_result_t ctraj_init(ctraj_generator_t* generator,
                           size_t degrees_of_freedom,
-                          ctraj_real_t delta_time);
+                          ctraj_time_t delta_time);
 
 ctraj_result_t ctraj_init_with_config(ctraj_generator_t* generator,
                                       size_t degrees_of_freedom,
-                                      ctraj_real_t delta_time,
+                                      ctraj_time_t delta_time,
                                       const ctraj_config_t* config);
 
 ctraj_result_t ctraj_validate_input(const ctraj_generator_t* generator,
@@ -159,7 +235,7 @@ ctraj_result_t ctraj_plan(ctraj_generator_t* generator,
                           const ctraj_input_t* input);
 
 ctraj_result_t ctraj_sample(const ctraj_generator_t* generator,
-                            ctraj_real_t time,
+                            ctraj_time_t time,
                             ctraj_output_t* output);
 
 ctraj_result_t ctraj_update(ctraj_generator_t* generator,
@@ -176,7 +252,7 @@ ctraj_result_t ctraj_update_online(ctraj_generator_t* generator,
 void ctraj_pass_output_to_input(const ctraj_output_t* output,
                                 ctraj_input_t* input);
 
-ctraj_real_t ctraj_get_duration(const ctraj_generator_t* generator);
+ctraj_time_t ctraj_get_duration(const ctraj_generator_t* generator);
 const char* ctraj_result_string(ctraj_result_t result);
 
 #ifdef __cplusplus

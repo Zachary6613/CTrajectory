@@ -32,14 +32,14 @@ static int test_rest_to_rest_scurve(void) {
     ctraj_input_t input;
     ctraj_output_t output;
     ctraj_result_t result;
-    const ctraj_real_t targets[4] = {CTRAJ_REAL(1.0), -CTRAJ_REAL(0.25), CTRAJ_REAL(0.0), CTRAJ_REAL(2.0)};
+    const ctraj_real_t targets[4] = {CTRAJ_REAL(1.0), -CTRAJ_TIME_MS(250), CTRAJ_REAL(0.0), CTRAJ_REAL(2.0)};
     const ctraj_real_t max_velocity[4] = {CTRAJ_REAL(0.8), CTRAJ_REAL(0.4), CTRAJ_REAL(1.0), CTRAJ_REAL(1.2)};
     const ctraj_real_t max_acceleration[4] = {CTRAJ_REAL(1.5), CTRAJ_REAL(0.9), CTRAJ_REAL(2.0), CTRAJ_REAL(1.0)};
     const ctraj_real_t max_jerk[4] = {CTRAJ_REAL(5.0), CTRAJ_REAL(3.0), CTRAJ_REAL(8.0), CTRAJ_REAL(2.5)};
     size_t axis;
     unsigned long guard = 0;
 
-    CHECK(ctraj_init(&generator, 4, CTRAJ_REAL(0.0005)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 4, CTRAJ_TIME_MS(0.5)) == CTRAJ_FINISHED,
           "初始化失败");
     ctraj_input_init(&input, 4);
     for (axis = 0; axis < 4; ++axis) {
@@ -80,7 +80,7 @@ static int test_arbitrary_boundary_state(void) {
     ctraj_result_t result;
     unsigned long guard = 0;
 
-    CHECK(ctraj_init(&generator, 1, CTRAJ_REAL(0.0005)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 1, CTRAJ_TIME_MS(0.5)) == CTRAJ_FINISHED,
           "运动边界规划器初始化失败");
     ctraj_input_init(&input, 1);
     input.current_position[0] = -CTRAJ_REAL(0.2);
@@ -92,11 +92,11 @@ static int test_arbitrary_boundary_state(void) {
     input.max_velocity[0] = CTRAJ_REAL(1.0);
     input.max_acceleration[0] = CTRAJ_REAL(1.5);
     input.max_jerk[0] = CTRAJ_REAL(4.0);
-    input.minimum_duration = CTRAJ_REAL(2.0);
+    input.minimum_duration = CTRAJ_TIME_SECONDS(2);
 
     CHECK(ctraj_plan(&generator, &input) == CTRAJ_WORKING,
           "任意初末状态规划失败");
-    CHECK(ctraj_get_duration(&generator) >= CTRAJ_REAL(2.0), "未满足最短持续时间");
+    CHECK(ctraj_get_duration(&generator) >= CTRAJ_TIME_SECONDS(2), "未满足最短持续时间");
 
     do {
         result = ctraj_update(&generator, &output);
@@ -129,7 +129,7 @@ static int test_online_replanning(void) {
     ctraj_real_t acceleration_before_replan = CTRAJ_REAL(0.0);
     unsigned long cycle = 0;
 
-    CHECK(ctraj_init(&generator, 1, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 1, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "在线规划器初始化失败");
     ctraj_input_init(&input, 1);
     input.target_position[0] = CTRAJ_REAL(1.0);
@@ -178,9 +178,9 @@ static int test_disabled_axis(void) {
     ctraj_generator_t generator;
     ctraj_input_t input;
     ctraj_output_t output;
-    ctraj_real_t duration;
+    ctraj_time_t duration;
 
-    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 2, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "禁用轴规划器初始化失败");
     ctraj_input_init(&input, 2);
     input.target_position[0] = CTRAJ_REAL(1.0);
@@ -214,8 +214,8 @@ static int test_embedded_mode(void) {
 
     ctraj_config_init(&config);
     config.mode = CTRAJ_MODE_EMBEDDED;
-    config.maximum_duration = CTRAJ_REAL(30.0);
-    CHECK(ctraj_init_with_config(&generator, 2, CTRAJ_REAL(0.001), &config)
+    config.maximum_duration = CTRAJ_TIME_SECONDS(30);
+    CHECK(ctraj_init_with_config(&generator, 2, CTRAJ_TIME_MS(1), &config)
               == CTRAJ_FINISHED,
           "单片机模式初始化失败");
     CHECK(generator.config.mode == CTRAJ_MODE_EMBEDDED,
@@ -254,7 +254,7 @@ static int test_embedded_mode(void) {
           "单片机模式第二轴终点错误");
 
     config.constraint_samples = 4U;
-    CHECK(ctraj_init_with_config(&generator, 1, CTRAJ_REAL(0.001), &config)
+    CHECK(ctraj_init_with_config(&generator, 1, CTRAJ_TIME_MS(1), &config)
               == CTRAJ_ERROR_INVALID_INPUT,
           "没有拒绝过低的约束采样数");
     return 1;
@@ -268,7 +268,7 @@ static int test_velocity_control(void) {
     unsigned long guard = 0;
     size_t axis;
 
-    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.0005)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 2, CTRAJ_TIME_MS(0.5)) == CTRAJ_FINISHED,
           "速度控制规划器初始化失败");
     ctraj_input_init(&input, 2);
     input.control_interface = CTRAJ_CONTROL_VELOCITY;
@@ -312,7 +312,7 @@ static int test_velocity_control(void) {
     CHECK(fabs(output.new_acceleration[1] - CTRAJ_REAL(0.1)) < CTRAJ_REAL(1e-9),
           "速度控制目标加速度错误");
 
-    CHECK(ctraj_init(&generator, 1, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 1, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "在线速度控制初始化失败");
     ctraj_input_init(&input, 1);
     input.control_interface = CTRAJ_CONTROL_VELOCITY;
@@ -333,7 +333,7 @@ static int test_velocity_control(void) {
           "目标位置或速度上限错误触发了速度模式重规划");
     ctraj_pass_output_to_input(&output, &input);
 
-    input.target_velocity[0] = -CTRAJ_REAL(0.25);
+    input.target_velocity[0] = -CTRAJ_TIME_MS(250);
     CHECK(ctraj_update_online(&generator, &input, &output) == CTRAJ_WORKING,
           "在线修改目标速度失败");
     CHECK(output.new_calculation == 1, "目标速度变化没有触发重新规划");
@@ -347,7 +347,7 @@ static int test_large_online_reversal_fallback(void) {
     ctraj_result_t result = CTRAJ_WORKING;
     unsigned long cycle = 0;
 
-    CHECK(ctraj_init(&generator, 1, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 1, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "大数值在线反向规划器初始化失败");
     ctraj_input_init(&input, 1);
     input.target_position[0] = CTRAJ_REAL(327670.0);
@@ -395,7 +395,7 @@ static int test_linear_velocity_profile(void) {
     unsigned long guard = 0;
     size_t axis;
 
-    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 2, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "线性速度规划器初始化失败");
     ctraj_input_init(&input, 2);
     input.control_interface = CTRAJ_CONTROL_VELOCITY;
@@ -413,16 +413,16 @@ static int test_linear_velocity_profile(void) {
 
     CHECK(ctraj_plan(&generator, &input) == CTRAJ_WORKING,
           "线性速度轨迹规划失败");
-    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_REAL(1.0))
+    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_TIME_SECONDS(1))
               < CTRAJ_REAL(1e-6),
           "线性速度多轴同步时间错误");
-    CHECK(ctraj_sample(&generator, CTRAJ_REAL(0.25), &output)
+    CHECK(ctraj_sample(&generator, CTRAJ_TIME_MS(250), &output)
               == CTRAJ_WORKING,
           "线性速度轨迹采样失败");
     CHECK(fabs(output.new_position[0] - CTRAJ_REAL(0.03125))
               < CTRAJ_REAL(1e-6),
           "线性速度轨迹积分位置错误");
-    CHECK(fabs(output.new_velocity[0] - CTRAJ_REAL(0.25))
+    CHECK(fabs(output.new_velocity[0] - CTRAJ_TIME_MS(250))
               < CTRAJ_REAL(1e-6),
           "线性速度轨迹速度错误");
     CHECK(fabs(output.new_acceleration[0] - CTRAJ_REAL(1.0))
@@ -482,7 +482,7 @@ static int test_trapezoidal_position_profile(void) {
     unsigned long guard = 0;
     size_t axis;
 
-    CHECK(ctraj_init(&generator, 2, CTRAJ_REAL(0.001)) == CTRAJ_FINISHED,
+    CHECK(ctraj_init(&generator, 2, CTRAJ_TIME_MS(1)) == CTRAJ_FINISHED,
           "梯形位置规划器初始化失败");
     ctraj_input_init(&input, 2);
     input.position_profile = CTRAJ_POSITION_PROFILE_TRAPEZOIDAL;
@@ -496,10 +496,10 @@ static int test_trapezoidal_position_profile(void) {
 
     CHECK(ctraj_plan(&generator, &input) == CTRAJ_WORKING,
           "梯形位置轨迹规划失败");
-    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_REAL(5.0))
+    CHECK(fabs(ctraj_get_duration(&generator) - CTRAJ_TIME_SECONDS(5))
               < CTRAJ_REAL(1e-5),
           "完整梯形轨迹持续时间错误");
-    CHECK(ctraj_sample(&generator, CTRAJ_REAL(1.0), &output)
+    CHECK(ctraj_sample(&generator, CTRAJ_TIME_SECONDS(1), &output)
               == CTRAJ_WORKING,
           "梯形位置轨迹采样失败");
     CHECK(fabs(output.new_position[0] - CTRAJ_REAL(0.5))
@@ -573,7 +573,7 @@ static int test_online_trapezoidal_replanning(void) {
     config.mode = CTRAJ_MODE_EMBEDDED;
     config.constraint_samples = 8U;
     config.duration_search_iterations = 8U;
-    CHECK(ctraj_init_with_config(&generator, 1, CTRAJ_REAL(0.001),
+    CHECK(ctraj_init_with_config(&generator, 1, CTRAJ_TIME_MS(1),
                                  &config) == CTRAJ_FINISHED,
           "在线梯形规划器初始化失败");
     ctraj_input_init(&input, 1);

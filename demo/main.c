@@ -20,7 +20,7 @@ static void print_planning_error(const ctraj_generator_t* generator,
 
 int main(void) {
     const size_t dofs = 3;
-    const ctraj_real_t cycle_time = CTRAJ_REAL(0.001);
+    const ctraj_time_t cycle_time = CTRAJ_TIME_MS(1);
     ctraj_generator_t generator;
     ctraj_input_t input;
     ctraj_output_t output;
@@ -34,14 +34,14 @@ int main(void) {
     }
 
     ctraj_input_init(&input, dofs);
-    input.target_position[0] = CTRAJ_REAL(1.0);
-    input.target_position[1] = -CTRAJ_REAL(0.6);
-    input.target_position[2] = CTRAJ_REAL(0.25);
+    input.target_position[0] = CTRAJ_REAL(1000);
+    input.target_position[1] = -CTRAJ_REAL(600);
+    input.target_position[2] = CTRAJ_REAL(250);
 
     for (axis = 0; axis < dofs; ++axis) {
-        input.max_velocity[axis] = CTRAJ_REAL(0.8);
-        input.max_acceleration[axis] = CTRAJ_REAL(1.5);
-        input.max_jerk[axis] = CTRAJ_REAL(5.0);
+        input.max_velocity[axis] = CTRAJ_REAL(800);
+        input.max_acceleration[axis] = CTRAJ_REAL(1500);
+        input.max_jerk[axis] = CTRAJ_REAL(5000);
     }
 
     /*
@@ -54,7 +54,8 @@ int main(void) {
         return EXIT_FAILURE;
     }
 
-    printf("同步轨迹总时长: %.6f s\n", ctraj_get_duration(&generator));
+    printf("同步轨迹总时长: %.6f s\n",
+           CTRAJ_TIME_TO_SECONDS(ctraj_get_duration(&generator)));
     printf("time,p0,v0,a0,p1,v1,a1,p2,v2,a2\n");
 
     do {
@@ -65,12 +66,12 @@ int main(void) {
         }
 
         if (cycle % 100 == 0 || result == CTRAJ_FINISHED) {
-            printf("%.6f", output.time);
+            printf("%.6f", CTRAJ_TIME_TO_SECONDS(output.time));
             for (axis = 0; axis < dofs; ++axis) {
                 printf(",%.6f,%.6f,%.6f",
-                       output.new_position[axis],
-                       output.new_velocity[axis],
-                       output.new_acceleration[axis]);
+                       CTRAJ_TO_DOUBLE(output.new_position[axis]),
+                       CTRAJ_TO_DOUBLE(output.new_velocity[axis]),
+                       CTRAJ_TO_DOUBLE(output.new_acceleration[axis]));
             }
             putchar('\n');
         }
